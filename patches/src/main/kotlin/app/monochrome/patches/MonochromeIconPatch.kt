@@ -25,6 +25,58 @@ private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
 
 private val RESOURCE_REFERENCE = Regex("^@([a-z][a-z0-9_]*)/([A-Za-z0-9_.]+)$")
 
+private fun pluralResourceType(type: String): String =
+    if (type.endsWith("s")) type else "${type}s"
+
+/**
+ * Resolves resource value aliases of a reference, such as
+ * `<mipmap name="photos_launcher">@mipmap/photos_launchericon_release_adaptive</mipmap>`
+ * (or `<item type="mipmap" name="...">`) declared in the `mipmaps.xml` values files.
+ */
+private fun resolveAliasTargets(reference: ResourceReference): List<ResourceReference> {
+    val valuesPaths = listDecodableFiles("res/values*/${pluralResourceType(reference.type)}.xml")
+    if (valuesPaths.isEmpty()) return emptyList()
+
+    val targets = mutableListOf<ResourceReference>()
+    for (path in valuesPaths) {
+        resourceXml(path).use { xml ->
+            for (element in xml.root.elements()) {
+                val name = element.attribute("name") ?: continue
+                if (name != reference.name) continue
+                val matchesType = when (element.tag) {
+                    reference.type -> true
+                    "item" -> element.attribute("type") == reference.type
+                    else -> false
+                }
+                if (!matchesType) continue
+
+                val target = ResourceReference.parse(element.text?.trim()) ?: continue
+                targets += target
+            }
+        }
+    }
+    return targets.distinctBy { it.key }
+}
+
+/**
+ * Collects [references] and every resource value alias they resolve to, following alias chains and
+ * skipping cycles.
+ */
+private fun expandAliasReferences(references: List<ResourceReference>): List<ResourceReference> {
+    val expanded = mutableListOf<ResourceReference>()
+    val seen = mutableSetOf<String>()
+    val pending = ArrayDeque(references)
+    while (pending.isNotEmpty()) {
+        val reference = pending.removeFirst()
+        if (!seen.add(reference.key)) continue
+        expanded += reference
+        resolveAliasTargets(reference).forEach { target ->
+            if (target.key !in seen) pending.addLast(target)
+        }
+    }
+    return expanded
+}
+
 private val COLOR_ATTRIBUTES = listOf(
     "android:fillColor",
     "android:strokeColor",
@@ -72,19 +124,25 @@ private class MonochromeResourceFactory {
 
         try {
             val newName = reference.newDrawableName()
-            val newReference = "@drawable/$newName"
             val xmlPaths = listDecodableFiles("res/${reference.type}*/${reference.name}.xml")
 
-            if (xmlPaths.isNotEmpty()) {
-                var copied = 0
+            val newReference = if (xmlPaths.isNotEmpty()) {
                 for (sourcePath in xmlPaths) {
-                    val targetPath = sourcePath.substringBeforeLast('/') + "/$newName.xml"
+                    val targetPath = copyTargetPath(sourcePath, reference.type, newName)
                     copyAndTintXml(sourcePath, targetPath)
-                    copied++
                 }
-                if (copied == 0) return null
+                "@drawable/$newName"
             } else {
-                createBitmapWrapper(reference, newName)
+                val aliasReferences = resolveAliasTargets(reference)
+                val monochromizedAliases = aliasReferences
+                    .mapNotNull { target -> monochromize("@${target.type}/${target.name}") }
+                    .distinct()
+                if (monochromizedAliases.size == 1) {
+                    monochromizedAliases.single()
+                } else {
+                    createBitmapWrapper(reference, newName)
+                    "@drawable/$newName"
+                }
             }
 
             created[reference.key] = newReference
@@ -92,6 +150,18 @@ private class MonochromeResourceFactory {
         } finally {
             inProgress.remove(reference.key)
         }
+    }
+
+    /**
+     * Keeps the configuration qualifiers of [sourcePath] but places the copy under `res/drawable`, since
+     * that is the type the new reference uses. XML copies of `mipmap` resources would otherwise end up in
+     * a `res/mipmap*` directory that `@drawable/...` cannot see.
+     */
+    private fun copyTargetPath(sourcePath: String, sourceType: String, newName: String): String {
+        val directory = sourcePath.substringBeforeLast('/')
+        val prefix = "res/$sourceType"
+        val qualifiers = if (directory.startsWith(prefix)) directory.removePrefix(prefix) else ""
+        return "res/drawable$qualifiers/$newName.xml"
     }
 
     private fun copyAndTintXml(sourcePath: String, targetPath: String) {
@@ -219,10 +289,12 @@ val monochromeIconPatch = patch(
             iconReferences += collectLauncherIconReferences(manifest)
         }
 
-        val parsedReferences = iconReferences
-            .mapNotNull(ResourceReference::parse)
-            .filter { it.type != "android" }
-            .distinctBy { it.key }
+        val parsedReferences = expandAliasReferences(
+            iconReferences
+                .mapNotNull(ResourceReference::parse)
+                .filter { it.type != "android" }
+                .distinctBy { it.key }
+        )
 
         val factory = MonochromeResourceFactory()
         val processedFiles = mutableSetOf<String>()

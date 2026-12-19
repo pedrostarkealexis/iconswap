@@ -13,7 +13,9 @@ pacote ou versão) e mexe apenas nos recursos do APK:
 
 1. Lê o `AndroidManifest.xml` e coleta os ícones do app (`android:icon` e
    `android:roundIcon` da aplicação e das activities/activity-aliases com
-   `android.intent.category.LAUNCHER`).
+   `android.intent.category.LAUNCHER`), resolvendo aliases de recursos em
+   `res/values*` (como `<mipmap name="ic_launcher">@mipmap/adaptive</mipmap>`
+   usados por apps com recursos ofuscados).
 2. Para cada ícone adaptativo (`<adaptive-icon>`), usa a camada `<monochrome>` que
    já existe no app. Se o app não tiver camada monochrome, usa a camada
    `<foreground>` como silhueta.
@@ -59,6 +61,8 @@ O bundle é gerado em `patches/build/libs/patches-1.0.0.mpp`.
 - NewPipe 0.29.3 (camada monochrome raster, convertida via wrapper `<bitmap>`)
 - Google Pixel Health (Thermometer) 1.0.700924790 (recursos ofuscados, variantes
   day/night)
+- Google Photos 8.4.0.1038368332 (ícone do manifest apontando para alias em
+  `values-v26/mipmaps.xml` e camada monochrome vetorial em `res/drawable`)
 - APKs sintéticos: ícone adaptativo sem `<monochrome>`, monochrome em
   `layer-list` com vetor + shape inline, e ícone legado sem ícone adaptativo
   (erro esperado)
